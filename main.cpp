@@ -7,152 +7,190 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
+#include <vector>
 #include <string>
-#include <algorithm>
+#include <cmath>
 
+std::vector<glm::vec2> controlPoints;
+std::vector<glm::vec2> curvePoints;
+int draggedPointIndex = -1;
 
-// Állapottér változók
-float circleX = 300.0f, circleY = 300.0f, circleRadius = 50.0f;
-// Kezdetben vízszintesen halad jobbra (3 pixel / képkocka sebességgel)
-float velX = 0.2f, velY = 0.0f;
-float lineY = 300.0f, lineHalfWidth = 100.0f, lineHalfHeight = 1.5f;
+// pontok méreter
+float pointDiameter = 8.0f;
+float pointRadius = pointDiameter / 2.0f;
 
-// Billentyűzet kezelése
-void key_callback(GLFWwindow* window, int key, int scancode, int action, int mods) {
-    if (action == GLFW_PRESS || action == GLFW_REPEAT) {
-        if (key == GLFW_KEY_UP) lineY += 5.0f;
-        if (key == GLFW_KEY_DOWN) lineY -= 5.0f;
-    }
-    // S billentyű: elindul 25 fokban
-    if (key == GLFW_KEY_S && action == GLFW_PRESS) {
-        float angleRad = 25.0f * (3.14159265f / 180.0f);
-        velX = 0.2f * cos(angleRad); // 10.0f helyett 3.0f
-        velY = 0.2f * sin(angleRad); // 10.0f helyett 3.0f
-    
+void updateCurve() {
+    curvePoints.clear();
+    if (controlPoints.size() < 2) return;
+
+    // görbe felbontás
+    int resolution = 100;
+
+    for (int i = 0; i <= resolution; ++i) {
+        float t = (float)i / (float)resolution;
+        std::vector<glm::vec2> temp = controlPoints;
+        int n = temp.size();
+        for (int r = 1; r < n; r++) {
+            for (int j = 0; j < n - r; j++) {
+                temp[j] = (1.0f - t) * temp[j] + t * temp[j + 1];
+            }
+        }
+        curvePoints.push_back(temp[0]);
     }
 }
 
-// Shader beolvasó segédfüggvény
+void mouse_button_callback(GLFWwindow* window, int button, int action, int mods) {
+    double xpos, ypos;
+    glfwGetCursorPos(window, &xpos, &ypos);
+    glm::vec2 mousePos((float)xpos, (float)ypos);
+
+    // kattintás érz
+    float hitRadius = pointRadius * 3.0f;
+
+    if (button == GLFW_MOUSE_BUTTON_LEFT) {
+        if (action == GLFW_PRESS) {
+            draggedPointIndex = -1;
+            for (int i = 0; i < controlPoints.size(); ++i) {
+                if (glm::length(controlPoints[i] - mousePos) <= hitRadius) {
+                    draggedPointIndex = i; break;
+                }
+            }
+            if (draggedPointIndex == -1) {
+                controlPoints.push_back(mousePos);
+                draggedPointIndex = controlPoints.size() - 1;
+                updateCurve();
+            }
+        }
+        else if (action == GLFW_RELEASE) {
+            draggedPointIndex = -1;
+        }
+    }
+    else if (button == GLFW_MOUSE_BUTTON_RIGHT && action == GLFW_PRESS) {
+        for (auto it = controlPoints.begin(); it != controlPoints.end(); ++it) {
+            if (glm::length(*it - mousePos) <= hitRadius) {
+                controlPoints.erase(it);
+                updateCurve();
+                break;
+            }
+        }
+    }
+}
+
+void cursor_position_callback(GLFWwindow* window, double xpos, double ypos) {
+    if (draggedPointIndex != -1) {
+        controlPoints[draggedPointIndex] = glm::vec2((float)xpos, (float)ypos);
+        updateCurve();
+    }
+}
+
 unsigned int createShaderProgram(const char* vertexPath, const char* fragmentPath) {
     auto readCode = [](const char* path) {
         std::ifstream file(path);
-        if (!file.is_open()) { std::cout << "Hiba: Nem talalom a fajlt: " << path << std::endl; return std::string(""); }
+        if (!file.is_open()) return std::string("");
         std::stringstream buffer; buffer << file.rdbuf(); return buffer.str();
         };
-
-    std::string vCodeStr = readCode(vertexPath);
-    std::string fCodeStr = readCode(fragmentPath);
-    const char* vCode = vCodeStr.c_str();
-    const char* fCode = fCodeStr.c_str();
-
-    unsigned int vertex, fragment, program;
-    vertex = glCreateShader(GL_VERTEX_SHADER);
-    glShaderSource(vertex, 1, &vCode, NULL);
-    glCompileShader(vertex);
-
-    fragment = glCreateShader(GL_FRAGMENT_SHADER);
-    glShaderSource(fragment, 1, &fCode, NULL);
-    glCompileShader(fragment);
-
-    program = glCreateProgram();
-    glAttachShader(program, vertex);
-    glAttachShader(program, fragment);
-    glLinkProgram(program);
-
+    std::string vCodeStr = readCode(vertexPath); std::string fCodeStr = readCode(fragmentPath);
+    const char* vCode = vCodeStr.c_str(); const char* fCode = fCodeStr.c_str();
+    unsigned int vertex = glCreateShader(GL_VERTEX_SHADER); glShaderSource(vertex, 1, &vCode, NULL); glCompileShader(vertex);
+    unsigned int fragment = glCreateShader(GL_FRAGMENT_SHADER); glShaderSource(fragment, 1, &fCode, NULL); glCompileShader(fragment);
+    unsigned int program = glCreateProgram(); glAttachShader(program, vertex); glAttachShader(program, fragment); glLinkProgram(program);
     glDeleteShader(vertex); glDeleteShader(fragment);
     return program;
 }
 
 int main() {
-    if (!glfwInit()) return -1;
+    glfwInit();
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
     glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
-    GLFWwindow* window = glfwCreateWindow(600, 600, "Beadando - CG", NULL, NULL);
-    if (!window) { glfwTerminate(); return -1; }
-
+    // ablak méret, cím
+    GLFWwindow* window = glfwCreateWindow(800, 600, "Bezier Gorbe", NULL, NULL);
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);
-    glfwSetKeyCallback(window, key_callback);
 
-    // Ez a sor a kulcs a modern OpenGL függvények betöltéséhez!
+    glfwSetMouseButtonCallback(window, mouse_button_callback);
+    glfwSetCursorPosCallback(window, cursor_position_callback);
+
     glewExperimental = GL_TRUE;
+    glewInit();
 
-    if (glewInit() != GLEW_OK) {
-        std::cout << "Hiba: GLEW inicializalasa sikertelen!" << std::endl;
-        return -1;
-    }
+    unsigned int shaderProgram = createShaderProgram("bezier_vertex.glsl", "bezier_fragment.glsl");
 
-    // Négyzet geometria
-    float vertices[] = { 1.0f, 1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f };
-    unsigned int indices[] = { 0, 1, 3, 1, 2, 3 };
-
-    unsigned int VAO, VBO, EBO;
-    glGenVertexArrays(1, &VAO); glGenBuffers(1, &VBO); glGenBuffers(1, &EBO);
-    glBindVertexArray(VAO);
-    glBindBuffer(GL_ARRAY_BUFFER, VBO); glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
-    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, EBO); glBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof(indices), indices, GL_STATIC_DRAW);
+    unsigned int dynVAO, dynVBO;
+    glGenVertexArrays(1, &dynVAO);
+    glGenBuffers(1, &dynVBO);
+    glBindVertexArray(dynVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, dynVBO);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
     glEnableVertexAttribArray(0);
 
-    // Shaderek betöltése (fontos, hogy a .glsl fájlok jó helyen legyenek!)
-    unsigned int circleShader = createShaderProgram("vertex_shader.glsl", "circle_fragment.glsl");
-    unsigned int lineShader = createShaderProgram("vertex_shader.glsl", "line_fragment.glsl");
+    std::vector<glm::vec2> circleVertices;
+    int circleSegments = 32;
+    for (int i = 0; i < circleSegments; i++) {
+        float theta = 2.0f * 3.1415926f * float(i) / float(circleSegments);
+        circleVertices.push_back(glm::vec2(pointRadius * cos(theta), pointRadius * sin(theta)));
+    }
 
-    glm::mat4 projection = glm::ortho(0.0f, 600.0f, 0.0f, 600.0f, -1.0f, 1.0f);
+    unsigned int circleVAO, circleVBO;
+    glGenVertexArrays(1, &circleVAO);
+    glGenBuffers(1, &circleVBO);
+    glBindVertexArray(circleVAO);
+    glBindBuffer(GL_ARRAY_BUFFER, circleVBO);
+    glBufferData(GL_ARRAY_BUFFER, circleVertices.size() * sizeof(glm::vec2), circleVertices.data(), GL_STATIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
+    glEnableVertexAttribArray(0);
+
+    glm::mat4 projection = glm::ortho(0.0f, 800.0f, 600.0f, 0.0f, -1.0f, 1.0f);
 
     while (!glfwWindowShouldClose(window)) {
-        // --- FIZIKA ÉS ÜTKÖZÉS ---
-        float nextX = circleX + velX;
-        float nextY = circleY + velY;
 
-        if (nextX + circleRadius > 600.0f) { nextX = 600.0f - circleRadius - ((nextX + circleRadius) - 600.0f); velX = -velX; }
-        else if (nextX - circleRadius < 0.0f) { nextX = circleRadius + (0.0f - (nextX - circleRadius)); velX = -velX; }
-
-        if (nextY + circleRadius > 600.0f) { nextY = 600.0f - circleRadius - ((nextY + circleRadius) - 600.0f); velY = -velY; }
-        else if (nextY - circleRadius < 0.0f) { nextY = circleRadius + (0.0f - (nextY - circleRadius)); velY = -velY; }
-
-        circleX = nextX; circleY = nextY;
-
-        // Metszésvizsgálat a vonallal
-        float closestX = std::max(300.0f - lineHalfWidth, std::min(circleX, 300.0f + lineHalfWidth));
-        float closestY = std::max(lineY - lineHalfHeight, std::min(circleY, lineY + lineHalfHeight));
-        bool isIntersecting = ((circleX - closestX) * (circleX - closestX) + (circleY - closestY) * (circleY - closestY)) <= (circleRadius * circleRadius);
-
-        // --- RAJZOLÁS ---
-        glClearColor(1.0f, 1.0f, 0.0f, 1.0f); // Sárga háttér
+        // háttér
+        glClearColor(0.9f, 0.9f, 0.9f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
 
-        // Vonal
-        glUseProgram(lineShader);
-        glUniformMatrix4fv(glGetUniformLocation(lineShader, "projection"), 1, GL_FALSE, glm::value_ptr(projection));
-        glUniform3f(glGetUniformLocation(lineShader, "u_color"), 0.0f, 0.0f, 1.0f); // Kék
-        glm::mat4 modelLine = glm::translate(glm::mat4(1.0f), glm::vec3(300.0f, lineY, 0.0f));
-        modelLine = glm::scale(modelLine, glm::vec3(lineHalfWidth, lineHalfHeight, 1.0f));
-        glUniformMatrix4fv(glGetUniformLocation(lineShader, "model"), 1, GL_FALSE, glm::value_ptr(modelLine));
-        glBindVertexArray(VAO);
-        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
+        glUseProgram(shaderProgram);
+        glUniformMatrix4fv(glGetUniformLocation(shaderProgram, "projection"), 1, GL_FALSE, glm::value_ptr(projection));
 
-        // Kör
-        glUseProgram(circleShader);
-        glUniformMatrix4fv(glGetUniformLocation(circleShader, "projection"), 1, GL_FALSE, glm::value_ptr(projection));
-        if (!isIntersecting) {
-            glUniform3f(glGetUniformLocation(circleShader, "u_centerColor"), 0.0f, 1.0f, 0.0f); // Zöld
-            glUniform3f(glGetUniformLocation(circleShader, "u_borderColor"), 1.0f, 0.0f, 0.0f); // Piros
+        if (controlPoints.size() >= 2) {
+            glBindVertexArray(dynVAO);
+            glBindBuffer(GL_ARRAY_BUFFER, dynVBO);
+            glBufferData(GL_ARRAY_BUFFER, controlPoints.size() * sizeof(glm::vec2), controlPoints.data(), GL_DYNAMIC_DRAW);
+
+            // poligon vastagság és szín
+            glLineWidth(1.0f);
+            glUniform3f(glGetUniformLocation(shaderProgram, "uColor"), 0.0f, 0.8f, 0.0f); // Zöld
+            glm::mat4 model = glm::mat4(1.0f);
+            glUniformMatrix4fv(glGetUniformLocation(shaderProgram, "model"), 1, GL_FALSE, glm::value_ptr(model));
+            glDrawArrays(GL_LINE_STRIP, 0, controlPoints.size());
         }
-        else {
-            glUniform3f(glGetUniformLocation(circleShader, "u_centerColor"), 1.0f, 0.0f, 0.0f); // Piros
-            glUniform3f(glGetUniformLocation(circleShader, "u_borderColor"), 0.0f, 1.0f, 0.0f); // Zöld
+
+        if (curvePoints.size() >= 2) {
+            glBindVertexArray(dynVAO);
+            glBindBuffer(GL_ARRAY_BUFFER, dynVBO);
+            glBufferData(GL_ARRAY_BUFFER, curvePoints.size() * sizeof(glm::vec2), curvePoints.data(), GL_DYNAMIC_DRAW);
+
+            // görbe vastagsás és szin
+            glLineWidth(3.0f);
+            glUniform3f(glGetUniformLocation(shaderProgram, "uColor"), 0.0f, 0.0f, 1.0f); // Kék
+            glDrawArrays(GL_LINE_STRIP, 0, curvePoints.size());
         }
-        glm::mat4 modelCircle = glm::translate(glm::mat4(1.0f), glm::vec3(circleX, circleY, 0.0f));
-        modelCircle = glm::scale(modelCircle, glm::vec3(circleRadius, circleRadius, 1.0f));
-        glUniformMatrix4fv(glGetUniformLocation(circleShader, "model"), 1, GL_FALSE, glm::value_ptr(modelCircle));
-        glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, 0);
+
+        glBindVertexArray(circleVAO);
+
+        // Kör színe
+        glUniform3f(glGetUniformLocation(shaderProgram, "uColor"), 1.0f, 0.0f, 0.0f); // Piros
+
+        for (const auto& pt : controlPoints) {
+            glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(pt.x, pt.y, 0.0f));
+            glUniformMatrix4fv(glGetUniformLocation(shaderProgram, "model"), 1, GL_FALSE, glm::value_ptr(model));
+            glDrawArrays(GL_TRIANGLE_FAN, 0, circleVertices.size());
+        }
 
         glfwSwapBuffers(window);
         glfwPollEvents();
     }
+
     glfwTerminate();
     return 0;
 }
