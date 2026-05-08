@@ -1,196 +1,246 @@
-#include <GL/glew.h>
-#include <GLFW/glfw3.h>
-#include <glm/glm.hpp>
-#include <glm/gtc/matrix_transform.hpp>
-#include <glm/gtc/type_ptr.hpp>
 
-#include <iostream>
-#include <fstream>
-#include <sstream>
-#include <vector>
-#include <string>
+#include <GL/freeglut.h>
 #include <cmath>
+#include <iostream>
 
-std::vector<glm::vec2> controlPoints;
-std::vector<glm::vec2> curvePoints;
-int draggedPointIndex = -1;
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
 
-// pontok méreter
-float pointDiameter = 8.0f;
-float pointRadius = pointDiameter / 2.0f;
+// --- TEXTÚRA BETÖLTŐ FÜGGVÉNY ---
+GLuint loadTexture(const char* filename) {
+    GLuint textureID;
+    glGenTextures(1, &textureID);
+    glBindTexture(GL_TEXTURE_2D, textureID);
 
-void updateCurve() {
-    curvePoints.clear();
-    if (controlPoints.size() < 2) return;
+    stbi_set_flip_vertically_on_load(true);
 
-    // görbe felbontás
-    int resolution = 100;
+    int width, height, channels;
+    unsigned char* data = stbi_load(filename, &width, &height, &channels, 0);
 
-    for (int i = 0; i <= resolution; ++i) {
-        float t = (float)i / (float)resolution;
-        std::vector<glm::vec2> temp = controlPoints;
-        int n = temp.size();
-        for (int r = 1; r < n; r++) {
-            for (int j = 0; j < n - r; j++) {
-                temp[j] = (1.0f - t) * temp[j] + t * temp[j + 1];
-            }
-        }
-        curvePoints.push_back(temp[0]);
+    if (data) {
+        // Textúra simítási paraméterek (hogy ne legyen pixeles, ha közelről nézed)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+        // Képformátum meghatározása (RGB ha nincs átlátszóság, RGBA ha van)
+        GLenum format = (channels == 4) ? GL_RGBA : GL_RGB;
+
+        // Kép áttöltése a RAM-ból a videókártyára (VRAM)
+        glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format, GL_UNSIGNED_BYTE, data);
+
+        // RAM felszabadítása, mert a videókártyán már ott van
+        stbi_image_free(data);
+        std::cout << "Sikeres textúra betöltés: " << filename << "\n";
     }
+    else {
+        std::cout << "HIBA: Nem talalom a texturat: " << filename << "\n";
+        std::cout << "Ellenorizd, hogy a kep a projekt mappajaban van-e!\n";
+    }
+
+    return textureID;
 }
 
-void mouse_button_callback(GLFWwindow* window, int button, int action, int mods) {
-    double xpos, ypos;
-    glfwGetCursorPos(window, &xpos, &ypos);
-    glm::vec2 mousePos((float)xpos, (float)ypos);
+// -- KAMERA PARAMÉTEREK --
+const float r = 9.0f;            // A henger sugara (8 és 10 között)
+float camAngle = 0.0f;           // Forgásszög a Z tengely körül
+float camHeight = 0.0f;          // Kamera magassága (Z tengely mentén)
 
-    // kattintás érz
-    float hitRadius = pointRadius * 3.0f;
+// -- FÉNYFORRÁS PARAMÉTEREK --
+float sunAngle = 0.0f;           // A Nap keringési szöge
+bool lightEnabled = false;       // Világítás állapota
+const float sunRadius = 18.0f;   // 2 * r
 
-    if (button == GLFW_MOUSE_BUTTON_LEFT) {
-        if (action == GLFW_PRESS) {
-            draggedPointIndex = -1;
-            for (int i = 0; i < controlPoints.size(); ++i) {
-                if (glm::length(controlPoints[i] - mousePos) <= hitRadius) {
-                    draggedPointIndex = i; break;
-                }
-            }
-            if (draggedPointIndex == -1) {
-                controlPoints.push_back(mousePos);
-                draggedPointIndex = controlPoints.size() - 1;
-                updateCurve();
-            }
-        }
-        else if (action == GLFW_RELEASE) {
-            draggedPointIndex = -1;
-        }
-    }
-    else if (button == GLFW_MOUSE_BUTTON_RIGHT && action == GLFW_PRESS) {
-        for (auto it = controlPoints.begin(); it != controlPoints.end(); ++it) {
-            if (glm::length(*it - mousePos) <= hitRadius) {
-                controlPoints.erase(it);
-                updateCurve();
-                break;
-            }
-        }
-    }
+// Textúra azonosító (opcionális a pluszponthoz)
+GLuint sunTexture;
+
+void init() {
+    // Z-buffer (mélységteszt) bekapcsolása a helyes takaráshoz
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+
+    // Alap háttérszín (sötétszürke)
+    glClearColor(0.2f, 0.2f, 0.2f, 1.0f);
+
+    // Fényforrás beállításai (sárgás diffúz fény)
+    GLfloat diffuseLight[] = { 1.0f, 0.9f, 0.5f, 1.0f };
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, diffuseLight);
+
+    // Alapértelmezett globális ambient fény, hogy ne legyen minden koromsötét
+    GLfloat ambientModel[] = { 0.2f, 0.2f, 0.2f, 1.0f };
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, ambientModel);
+
+    // Színanyagok követése
+    glEnable(GL_COLOR_MATERIAL);
+    glColorMaterial(GL_FRONT, GL_AMBIENT_AND_DIFFUSE);
+
+    glEnable(GL_TEXTURE_2D);
+
+    // Betöltjük a nap textúráját
+    sunTexture = loadTexture("sun.jpg");
 }
 
-void cursor_position_callback(GLFWwindow* window, double xpos, double ypos) {
-    if (draggedPointIndex != -1) {
-        controlPoints[draggedPointIndex] = glm::vec2((float)xpos, (float)ypos);
-        updateCurve();
+void display() {
+    // Képernyő és Z-buffer törlése
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    // Mátrix visszaállítása
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+
+    // -- 1. KAMERA BEÁLLÍTÁSA --
+    // Pozíció hengerkoordinátákkal
+    float camX = r * cos(camAngle);
+    float camY = r * sin(camAngle);
+    float camZ = camHeight;
+
+    // gluLookAt(SzemX, SzemY, SzemZ, CélX, CélY, CélZ, FelX, FelY, FelZ)
+    // Az UP vektor (0, 0, 1), ahogy a feladat kéri.
+    gluLookAt(camX, camY, camZ,
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 1.0);
+
+    // -- 2. FÉNYFORRÁS ÉS NAP MEGJELENÍTÉSE --
+    if (lightEnabled) {
+        glEnable(GL_LIGHTING);
+        glEnable(GL_LIGHT0);
     }
+    else {
+        glDisable(GL_LIGHTING);
+        glDisable(GL_LIGHT0);
+    }
+
+    // Nap pozíciójának kiszámítása (Z=0 síkon)
+    float sunX = sunRadius * cos(sunAngle);
+    float sunY = sunRadius * sin(sunAngle);
+    float sunZ = 0.0f;
+    GLfloat lightPos[] = { sunX, sunY, sunZ, 1.0f };
+
+    glPushMatrix();
+    // Fényforrás pozicionálása
+    glLightfv(GL_LIGHT0, GL_POSITION, lightPos);
+
+    // Ugrás a Nap helyére
+    glTranslatef(sunX, sunY, sunZ);
+
+    // A feladat kéri: a gömb anyaga egyezzen meg a fényforráséval (sárgás diffúz)
+    GLfloat sunMaterial[] = { 1.0f, 0.9f, 0.5f, 1.0f };
+    glColor3fv(sunMaterial); // Mivel a GL_COLOR_MATERIAL be van kapcsolva, ez állítja az anyagot
+
+    // Emisszió beállítása, ha van világítás (ettől fog "világítani" a Nap)
+    GLfloat no_emission[] = { 0.0f, 0.0f, 0.0f, 1.0f };
+    if (lightEnabled) {
+        glMaterialfv(GL_FRONT, GL_EMISSION, sunMaterial);
+    }
+
+    // --- Textúrázott gömb (Quadric) ---
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, sunTexture);
+
+    // Ez a parancs biztosítja, hogy az OpenGL "összekombinálja" (összeszorozza) 
+    // az imént beállított anyag színét a letöltött Nap textúrával.
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
+    GLUquadric* quad = gluNewQuadric();
+    gluQuadricTexture(quad, GL_TRUE);
+    gluSphere(quad, 0.25, 32, 32);
+    gluDeleteQuadric(quad);
+
+    glDisable(GL_TEXTURE_2D);
+    // -----------------------------------
+
+    // Emisszió kikapcsolása, hogy a sima kockák ne világítsanak a sötétben
+    glMaterialfv(GL_FRONT, GL_EMISSION, no_emission);
+    glPopMatrix();
+
+    // -- 3. KOCKÁK KIRAJZOLÁSA --
+    glColor3f(1.0f, 1.0f, 1.0f); // Fehér szín
+
+    // Középső kocka (Origó)
+    glPushMatrix();
+    glutSolidCube(1.0);
+    glPopMatrix();
+
+    // Felső kocka (Z = 2, így 1 egység marad a Z=0.5 és Z=1.5 között)
+    glPushMatrix();
+    glTranslatef(0.0f, 0.0f, 2.0f);
+    glutSolidCube(1.0);
+    glPopMatrix();
+
+    // Alsó kocka (Z = -2)
+    glPushMatrix();
+    glTranslatef(0.0f, 0.0f, -2.0f);
+    glutSolidCube(1.0);
+    glPopMatrix();
+
+    // Dupla puffer cseréje (animációhoz)
+    glutSwapBuffers();
 }
 
-unsigned int createShaderProgram(const char* vertexPath, const char* fragmentPath) {
-    auto readCode = [](const char* path) {
-        std::ifstream file(path);
-        if (!file.is_open()) return std::string("");
-        std::stringstream buffer; buffer << file.rdbuf(); return buffer.str();
-        };
-    std::string vCodeStr = readCode(vertexPath); std::string fCodeStr = readCode(fragmentPath);
-    const char* vCode = vCodeStr.c_str(); const char* fCode = fCodeStr.c_str();
-    unsigned int vertex = glCreateShader(GL_VERTEX_SHADER); glShaderSource(vertex, 1, &vCode, NULL); glCompileShader(vertex);
-    unsigned int fragment = glCreateShader(GL_FRAGMENT_SHADER); glShaderSource(fragment, 1, &fCode, NULL); glCompileShader(fragment);
-    unsigned int program = glCreateProgram(); glAttachShader(program, vertex); glAttachShader(program, fragment); glLinkProgram(program);
-    glDeleteShader(vertex); glDeleteShader(fragment);
-    return program;
+void reshape(int w, int h) {
+    if (h == 0) h = 1;
+    float ratio = w * 1.0f / h;
+
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+
+    // Perspektíva beállítása: 55 fokos látószög
+    gluPerspective(55.0f, ratio, 0.1f, 100.0f);
+    glViewport(0, 0, w, h);
 }
 
-int main() {
-    glfwInit();
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+void specialKeys(int key, int x, int y) {
+    // Jobb-bal nyíl: Z-tengely körüli forgás az r sugarú körön
+    if (key == GLUT_KEY_RIGHT) camAngle += 0.1f;
+    if (key == GLUT_KEY_LEFT)  camAngle -= 0.1f;
 
-    // ablak méret, cím
-    GLFWwindow* window = glfwCreateWindow(800, 600, "Bezier Gorbe", NULL, NULL);
-    glfwMakeContextCurrent(window);
-    glfwSwapInterval(1);
+    // Fel-le nyíl: Z-tengely menti mozgás
+    if (key == GLUT_KEY_UP)    camHeight += 0.5f;
+    if (key == GLUT_KEY_DOWN)  camHeight -= 0.5f;
 
-    glfwSetMouseButtonCallback(window, mouse_button_callback);
-    glfwSetCursorPosCallback(window, cursor_position_callback);
+    glutPostRedisplay();
+}
 
-    glewExperimental = GL_TRUE;
-    glewInit();
-
-    unsigned int shaderProgram = createShaderProgram("bezier_vertex.glsl", "bezier_fragment.glsl");
-
-    unsigned int dynVAO, dynVBO;
-    glGenVertexArrays(1, &dynVAO);
-    glGenBuffers(1, &dynVBO);
-    glBindVertexArray(dynVAO);
-    glBindBuffer(GL_ARRAY_BUFFER, dynVBO);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
-    glEnableVertexAttribArray(0);
-
-    std::vector<glm::vec2> circleVertices;
-    int circleSegments = 32;
-    for (int i = 0; i < circleSegments; i++) {
-        float theta = 2.0f * 3.1415926f * float(i) / float(circleSegments);
-        circleVertices.push_back(glm::vec2(pointRadius * cos(theta), pointRadius * sin(theta)));
+void keyboard(unsigned char key, int x, int y) {
+    // 'L' gombbal kapcsoljuk a világítást
+    if (key == 'l' || key == 'L') {
+        lightEnabled = !lightEnabled;
+        if (lightEnabled) std::cout << "Vilagitas: BE\n";
+        else std::cout << "Vilagitas: KI\n";
     }
+    // Kilépés ESC gombra
+    if (key == 27) exit(0);
+}
 
-    unsigned int circleVAO, circleVBO;
-    glGenVertexArrays(1, &circleVAO);
-    glGenBuffers(1, &circleVBO);
-    glBindVertexArray(circleVAO);
-    glBindBuffer(GL_ARRAY_BUFFER, circleVBO);
-    glBufferData(GL_ARRAY_BUFFER, circleVertices.size() * sizeof(glm::vec2), circleVertices.data(), GL_STATIC_DRAW);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
-    glEnableVertexAttribArray(0);
-
-    glm::mat4 projection = glm::ortho(0.0f, 800.0f, 600.0f, 0.0f, -1.0f, 1.0f);
-
-    while (!glfwWindowShouldClose(window)) {
-
-        // háttér
-        glClearColor(0.9f, 0.9f, 0.9f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-
-        glUseProgram(shaderProgram);
-        glUniformMatrix4fv(glGetUniformLocation(shaderProgram, "projection"), 1, GL_FALSE, glm::value_ptr(projection));
-
-        if (controlPoints.size() >= 2) {
-            glBindVertexArray(dynVAO);
-            glBindBuffer(GL_ARRAY_BUFFER, dynVBO);
-            glBufferData(GL_ARRAY_BUFFER, controlPoints.size() * sizeof(glm::vec2), controlPoints.data(), GL_DYNAMIC_DRAW);
-
-            // poligon vastagság és szín
-            glLineWidth(1.0f);
-            glUniform3f(glGetUniformLocation(shaderProgram, "uColor"), 0.0f, 0.8f, 0.0f); // Zöld
-            glm::mat4 model = glm::mat4(1.0f);
-            glUniformMatrix4fv(glGetUniformLocation(shaderProgram, "model"), 1, GL_FALSE, glm::value_ptr(model));
-            glDrawArrays(GL_LINE_STRIP, 0, controlPoints.size());
-        }
-
-        if (curvePoints.size() >= 2) {
-            glBindVertexArray(dynVAO);
-            glBindBuffer(GL_ARRAY_BUFFER, dynVBO);
-            glBufferData(GL_ARRAY_BUFFER, curvePoints.size() * sizeof(glm::vec2), curvePoints.data(), GL_DYNAMIC_DRAW);
-
-            // görbe vastagsás és szin
-            glLineWidth(3.0f);
-            glUniform3f(glGetUniformLocation(shaderProgram, "uColor"), 0.0f, 0.0f, 1.0f); // Kék
-            glDrawArrays(GL_LINE_STRIP, 0, curvePoints.size());
-        }
-
-        glBindVertexArray(circleVAO);
-
-        // Kör színe
-        glUniform3f(glGetUniformLocation(shaderProgram, "uColor"), 1.0f, 0.0f, 0.0f); // Piros
-
-        for (const auto& pt : controlPoints) {
-            glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(pt.x, pt.y, 0.0f));
-            glUniformMatrix4fv(glGetUniformLocation(shaderProgram, "model"), 1, GL_FALSE, glm::value_ptr(model));
-            glDrawArrays(GL_TRIANGLE_FAN, 0, circleVertices.size());
-        }
-
-        glfwSwapBuffers(window);
-        glfwPollEvents();
+void idle() {
+    // Nap animációja: folyamatosan növeljük a szöget
+    sunAngle += 0.001f;
+    if (sunAngle > 2 * 3.14159f) {
+        sunAngle -= 2 * 3.14159f;
     }
+    glutPostRedisplay();
+}
 
-    glfwTerminate();
+
+int main(int argc, char** argv) {
+    glutInit(&argc, argv);
+    glutInitDisplayMode(GLUT_DEPTH | GLUT_DOUBLE | GLUT_RGBA);
+    glutInitWindowPosition(100, 100);
+    glutInitWindowSize(800, 600);
+    glutCreateWindow("Beadando3 - Vadnai László Zalán");
+
+    init();
+
+    std::cout << "Irányítás:\n";
+    std::cout << "Nyilak (Jobb/Bal): Kamera forgatása a hengerpaláston\n";
+    std::cout << "Nyilak (Fel/Le): Kamera mozgatása a Z tengely mentén\n";
+    std::cout << "'L' betű: Világítás Ki/Be kapcsolása\n";
+
+    glutDisplayFunc(display);
+    glutReshapeFunc(reshape);
+    glutSpecialFunc(specialKeys);
+    glutKeyboardFunc(keyboard);
+    glutIdleFunc(idle);
+
+    glutMainLoop();
     return 0;
 }
